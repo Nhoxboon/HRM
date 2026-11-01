@@ -1,0 +1,48 @@
+# Environment files (contains passwords)
+.env
+.env.*
+!.env.example
+frontend/.env
+frontend/.env.local
+frontend/.env.development
+
+frontend/ yarn.lock
+# Build outputs and dependencies
+node_modules/
+**/.env
+**/node_modules/
+venv/
+**/venv/
+.venv/
+**/__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+target/
+**/target/
+
+# Logs
+*.log
+logs/
+**/logs/
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Docker compose (may contain secrets)
+docker-compose.yml
+docker-compose.*.yml
+!docker-compose.example.yml
+
