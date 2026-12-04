@@ -1,0 +1,16 @@
+**
+!api-gateway
+api-gateway/**
+!api-gateway/api-gateway.csproj
+!api-gateway/appsettings.json
+!api-gateway/*.cs
+!api-gateway/Security
+api-gateway/Security/**
+!api-gateway/Security/*.cs
+!backend
+backend/**
+!backend/backend-dotnet
+backend/backend-dotnet/**
+!backend/backend-dotnet/Security
+backend/backend-dotnet/Security/**
+!backend/backend-dotnet/Security/JwtSettings.cs

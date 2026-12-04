@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>gateway_dotnet</RootNamespace>
+    <UserSecretsId>hrm-ai-gateway-dotnet</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
+    <PackageReference Include="Yarp.ReverseProxy" Version="2.3.0" />
+    <Compile Include="../backend/backend-dotnet/Security/JwtSettings.cs" Link="Security/JwtSettings.cs" />
+  </ItemGroup>
+</Project>
