@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="backend-dotnet/backend-dotnet.csproj" />
+  <Project Path="../api-gateway/api-gateway.csproj" />
+</Solution>

@@ -1,0 +1,7 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="HR API + Gateway" type="CompoundRunConfigurationType">
+    <toRun name="HR API (http)" type="LaunchSettings" />
+    <toRun name="Gateway .NET (http)" type="LaunchSettings" />
+    <method v="2" />
+  </configuration>
+</component>
