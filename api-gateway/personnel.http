@@ -1,0 +1,67 @@
+@gateway = http://localhost:9000/api/v1/hr
+@employeePerson = 7a411dec-1482-4ad5-89c0-f0abd24a0204
+
+### Đăng nhập bằng gateway.http trước. Request dưới dùng gatewayToken.
+GET {{gateway}}/persons/current
+Authorization: Bearer {{gatewayToken}}
+
+### Tìm hồ sơ cá nhân.
+POST {{gateway}}/persons/search
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "keyword": "Demo",
+  "pageIndex": 0,
+  "pageSize": 10,
+  "sortBy": "displayName",
+  "sortDirection": "ASC"
+}
+
+### Tìm chứng chỉ theo người sở hữu.
+POST {{gateway}}/certificates/search
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "pageIndex": 0,
+  "pageSize": 10,
+  "personId": "{{employeePerson}}"
+}
+
+### Upload một tệp thử. Đặt uploadPath và uploadName trong môi trường HTTP Client.
+POST {{gateway}}/file-descriptions
+Content-Type: multipart/form-data; boundary=HrmTrainingBoundary
+Authorization: Bearer {{gatewayToken}}
+
+--HrmTrainingBoundary
+Content-Disposition: form-data; name="file"; filename="{{uploadName}}"
+Content-Type: application/octet-stream
+
+< {{uploadPath}}
+--HrmTrainingBoundary--
+
+> {%
+    if (response.status === 200) {
+        client.global.set("practiceFileId", response.body.id);
+        client.global.set("practiceFileUrl", response.body.url);
+    }
+%}
+
+### Xem bằng liên kết có thời hạn.
+GET {{practiceFileUrl}}
+
+### Tải xuống bằng Bearer token.
+GET {{gateway}}/file-descriptions/{{practiceFileId}}/download
+Authorization: Bearer {{gatewayToken}}
+
+### Gắn tệp đã tải lên vào chứng chỉ.
+POST {{gateway}}/certificates
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "name": "Chứng chỉ thực hành Rider",
+  "personId": "{{employeePerson}}",
+  "fileId": "{{practiceFileId}}"
+}

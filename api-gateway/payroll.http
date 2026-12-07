@@ -1,0 +1,86 @@
+@gateway = http://localhost:9000/api/v1/hr
+@templateId = 8e9b4353-90d2-4a78-a34a-7735c64d1101
+@periodId = 8e9b4353-90d2-4a78-a34a-7735c64d1102
+@employeeId = 7a411dec-1482-4ad5-89c0-f0abd24a0204
+
+### Đăng nhập bằng demo-admin hoặc demo-manager trong gateway.http trước.
+POST {{gateway}}/salary-templates/search
+Authorization: Bearer {{gatewayToken}}
+Content-Type: application/json
+
+{
+  "keyword": "LUONG-DEMO",
+  "pageIndex": 0,
+  "pageSize": 10
+}
+
+### Xem bốn thành phần của mẫu đã gán cho nhân viên demo
+GET {{gateway}}/salary-template-items/by-template/{{templateId}}
+Authorization: Bearer {{gatewayToken}}
+
+### Kỳ lương mẫu có 22 ngày công tiêu chuẩn
+GET {{gateway}}/salary-periods/{{periodId}}
+Authorization: Bearer {{gatewayToken}}
+
+### Tính một nhân viên. Chạy lại để quan sát ID bảng lương không đổi.
+POST {{gateway}}/salary-results/calculate
+Authorization: Bearer {{gatewayToken}}
+Content-Type: application/json
+
+{
+  "staffId": "{{employeeId}}",
+  "salaryPeriodId": "{{periodId}}"
+}
+
+> {%
+    client.test("Có đủ các thành phần và 1,5 ngày công mẫu", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.items.length === 4);
+        const workdays = response.body.items.find(item => item.code === 'SO_NGAY_CONG_THUC_TE');
+        client.assert(workdays.value === 1.5);
+        client.assert(response.body.totalSalary === 1022727.27);
+    });
+    if (response.status === 200) client.global.set("payrollItemId", response.body.salaryResultItemId);
+%}
+
+### Đọc các chi tiết đã lưu trong PostgreSQL
+GET {{gateway}}/salary-result-item-details/by-salary-result-item/{{payrollItemId}}
+Authorization: Bearer {{gatewayToken}}
+
+### Tính cả kỳ cho nhân viên đã gán mẫu
+POST {{gateway}}/salary-results/calculate-all
+Authorization: Bearer {{gatewayToken}}
+Content-Type: application/json
+
+{
+  "salaryPeriodId": "{{periodId}}",
+  "allStaff": true
+}
+
+### Gửi vào hộp thư thử nghiệm. Bật SalaryMail trong HR trước.
+POST {{gateway}}/salary-notifications/send
+Authorization: Bearer {{gatewayToken}}
+Content-Type: application/json
+
+{
+  "salaryPeriodId": "{{periodId}}",
+  "staffId": "{{employeeId}}",
+  "isAllStaff": false
+}
+
+### Đăng nhập lại bằng demo-employee trong gateway.http. API đọc kết quả của chính tài khoản trong JWT.
+POST {{gateway}}/salary-result-item-details/current-user/search
+Authorization: Bearer {{gatewayToken}}
+Content-Type: application/json
+
+{
+  "salaryPeriodId": "{{periodId}}",
+  "pageIndex": 0,
+  "pageSize": 10,
+  "sortBy": "salaryTemplateItem.displayOrder",
+  "sortDirection": "ASC"
+}
+
+### Cùng token demo-employee, API quản trị trả 403
+GET {{gateway}}/salary-result-item-details/all
+Authorization: Bearer {{gatewayToken}}

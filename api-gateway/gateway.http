@@ -1,0 +1,51 @@
+@gateway = http://localhost:9000
+@hr = {{gateway}}/api/v1/hr
+
+### Gateway đang chạy
+GET {{gateway}}/health
+
+### Tiến trình HR API qua Gateway
+GET {{hr}}/health/live
+
+### PostgreSQL của HR API qua Gateway
+GET {{hr}}/health/ready
+
+### Dùng cùng email với form đăng nhập React
+POST {{hr}}/auth/login
+Origin: http://localhost:5173
+Content-Type: application/json
+
+{
+  "username": "{{demoEmail}}",
+  "password": "{{demoPassword}}"
+}
+
+> {%
+    if (response.status === 200) client.global.set("gatewayToken", response.body.token);
+%}
+
+### Kiểm tra JWT đi qua Gateway
+GET {{hr}}/auth/me
+Authorization: Bearer {{gatewayToken}}
+
+### Phòng ban qua Gateway
+POST {{hr}}/departments/search
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "pageIndex": 0,
+  "pageSize": 10,
+  "keyword": "Phòng Công nghệ",
+  "sortBy": "name",
+  "sortDirection": "ASC"
+}
+
+### Kiểm tra phản hồi 401
+GET {{hr}}/departments/all
+
+### Preflight CORS mà trình duyệt gửi trước khi tìm kiếm
+OPTIONS {{hr}}/departments/search
+Origin: http://localhost:5173
+Access-Control-Request-Method: POST
+Access-Control-Request-Headers: authorization,content-type

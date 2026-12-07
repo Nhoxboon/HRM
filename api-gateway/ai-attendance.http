@@ -1,0 +1,82 @@
+@gateway = http://localhost:9000/api/v1
+@employeeId = 7a411dec-1482-4ad5-89c0-f0abd24a0204
+
+### Đăng nhập Employee trong gateway.http. Dùng ba ảnh của chính bạn trên môi trường thử nghiệm.
+POST {{gateway}}/ai/face-registration/register
+Authorization: Bearer {{gatewayToken}}
+Content-Type: multipart/form-data; boundary=HrmFaceRegistration
+
+--HrmFaceRegistration
+Content-Disposition: form-data; name="frames"; filename="front.jpg"
+Content-Type: image/jpeg
+
+< {{frontImage}}
+--HrmFaceRegistration
+Content-Disposition: form-data; name="frames"; filename="left.jpg"
+Content-Type: image/jpeg
+
+< {{leftImage}}
+--HrmFaceRegistration
+Content-Disposition: form-data; name="frames"; filename="right.jpg"
+Content-Type: image/jpeg
+
+< {{rightImage}}
+--HrmFaceRegistration--
+
+### Đợi worker nhận bản tin rồi chạy để xem lịch sử của Employee.
+GET {{gateway}}/hr/face-embeddings/person/{{employeeId}}
+Authorization: Bearer {{gatewayToken}}
+
+### Đăng nhập lại bằng HR. Tìm các ảnh chưa duyệt của tài khoản thực hành.
+POST {{gateway}}/hr/face-embeddings/search
+Authorization: Bearer {{gatewayToken}}
+Content-Type: application/json
+
+{
+  "personId": "{{employeeId}}",
+  "active": false,
+  "pageIndex": 0,
+  "pageSize": 10
+}
+
+> {%
+    if (response.status === 200 && response.body.content?.length)
+        client.global.set("practiceFaceId", response.body.content[0].id);
+%}
+
+### Duyệt một ảnh. Worker gửi outbox tới FastAPI.
+POST {{gateway}}/hr/face-embeddings/approve/{{practiceFaceId}}
+Authorization: Bearer {{gatewayToken}}
+
+### Đăng nhập lại bằng Employee. Thử ảnh hợp lệ từ camera sau khi FastAPI đã nhận duyệt.
+POST {{gateway}}/ai/attendance/check-image
+Authorization: Bearer {{gatewayToken}}
+Content-Type: multipart/form-data; boundary=HrmAiCheckIn
+
+--HrmAiCheckIn
+Content-Disposition: form-data; name="file"; filename="attendance.jpg"
+Content-Type: image/jpeg
+
+< {{attendanceImage}}
+--HrmAiCheckIn
+Content-Disposition: form-data; name="staffId"
+
+{{employeeId}}
+--HrmAiCheckIn
+Content-Disposition: form-data; name="shiftWorkType"
+
+3
+--HrmAiCheckIn--
+
+### Kiểm tra giờ đã lưu qua API lịch. Xem checkIn, checkOut và ngày làm việc.
+POST {{gateway}}/hr/staff-work-schedules/search
+Authorization: Bearer {{gatewayToken}}
+Content-Type: application/json
+
+{
+  "staffId": "{{employeeId}}",
+  "pageIndex": 0,
+  "pageSize": 5,
+  "sortBy": "workingDate",
+  "sortDirection": "DESC"
+}

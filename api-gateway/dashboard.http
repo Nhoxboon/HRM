@@ -1,0 +1,45 @@
+@gateway = http://localhost:9000/api/v1/hr
+@demoMonth = 12-2026
+
+### Đăng nhập bằng gateway.http với demo-admin, demo-manager hoặc demo-hr trước
+GET {{gateway}}/dashboard/stats
+Authorization: Bearer {{gatewayToken}}
+
+### Chọn tháng mẫu. GET trả JSON camelCase
+GET {{gateway}}/dashboard/stats/{{demoMonth}}
+Authorization: Bearer {{gatewayToken}}
+
+> {%
+    client.test("Đọc đúng tháng và có số liệu", () => {
+        client.assert(response.status === 200);
+        client.assert(response.body.id === client.variables.file.get("demoMonth"));
+        client.assert(typeof response.body.hrStats.completedAttendance === "number");
+    });
+%}
+
+### Đăng nhập bằng demo-admin. POST trả các tên trường snake_case như API Java
+POST {{gateway}}/dashboard/sync/{{demoMonth}}
+Authorization: Bearer {{gatewayToken}}
+
+> {%
+    client.test("Đồng bộ trả cùng số liệu cho giao diện", () => {
+        client.assert(response.status === 200);
+        client.assert(typeof response.body.admin_stats.total_users === "number");
+        client.assert(typeof response.body.hr_stats.completed_attendance === "number");
+    });
+%}
+
+### Tháng không hợp lệ trả 400
+GET {{gateway}}/dashboard/stats/13-2026
+Authorization: Bearer {{gatewayToken}}
+
+### Thiếu JWT trả 401
+GET {{gateway}}/dashboard/stats
+
+### Chạy với demo-employee để thấy 403
+GET {{gateway}}/dashboard/stats
+Authorization: Bearer {{gatewayToken}}
+
+### Chạy với demo-manager hoặc demo-hr để thấy 403
+POST {{gateway}}/dashboard/sync
+Authorization: Bearer {{gatewayToken}}

@@ -1,0 +1,77 @@
+@hr = http://localhost:9000/api/v1/hr
+@itDepartmentId = 9fe6ef18-4d2f-4464-8f49-9965c868a2bf
+
+### Chạy request đăng nhập trong gateway.http trước để có gatewayToken.
+POST {{hr}}/positions/search
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "pageIndex": 0,
+  "pageSize": 10,
+  "departmentId": "{{itDepartmentId}}",
+  "isMain": true,
+  "sortBy": "name",
+  "sortDirection": "ASC"
+}
+
+### Danh sách vị trí của một phòng ban.
+GET {{hr}}/positions/department/{{itDepartmentId}}
+Authorization: Bearer {{gatewayToken}}
+
+### Cấu hình theo khóa, cần quyền Admin.
+GET {{hr}}/system-configs/key/DEMO_SYSTEM_NAME
+Authorization: Bearer {{gatewayToken}}
+
+### Tìm cấu hình theo giá trị.
+POST {{hr}}/system-configs/search
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "pageIndex": 0,
+  "pageSize": 10,
+  "keyword": "Asia/Ho_Chi_Minh",
+  "configType": 3
+}
+
+### Tạo vị trí thực hành, bỏ trống code để backend tự sinh.
+POST {{hr}}/positions
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "name": "Vị trí thực hành Rider",
+  "description": "Ví dụ liên kết khóa ngoại Phòng ban",
+  "departmentId": "{{itDepartmentId}}",
+  "isMain": false
+}
+
+> {%
+    if (response.status === 201) client.global.set("practicePositionId", response.body.id);
+%}
+
+### Xóa mềm vị trí thực hành.
+DELETE {{hr}}/positions/{{practicePositionId}}
+Authorization: Bearer {{gatewayToken}}
+
+### Tạo cấu hình thực hành.
+POST {{hr}}/system-configs
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "name": "Cấu hình thực hành Rider",
+  "configKey": "DEMO_RIDER_{{$uuid}}",
+  "configValue": "enabled",
+  "numberOfZero": 0,
+  "configType": 3
+}
+
+> {%
+    if (response.status === 201) client.global.set("practiceConfigId", response.body.id);
+%}
+
+### Xóa mềm cấu hình thực hành.
+DELETE {{hr}}/system-configs/{{practiceConfigId}}
+Authorization: Bearer {{gatewayToken}}

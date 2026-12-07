@@ -1,0 +1,57 @@
+@api = http://localhost:5108/api/departments
+@parentId = 98fff071-d9bb-4d2a-9398-1684558d3481
+
+### Mảng phòng ban dùng cho dropdown
+GET {{api}}/all
+Accept: application/json
+Authorization: Bearer {{token}}
+
+### Cây phòng ban
+GET {{api}}/tree
+Authorization: Bearer {{token}}
+
+### Trang đầu, tìm theo từ khóa và sắp xếp theo tên
+POST {{api}}/search
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "pageIndex": 0,
+  "pageSize": 10,
+  "keyword": "phòng",
+  "sortBy": "name",
+  "sortDirection": "ASC"
+}
+
+### Chi tiết từ dữ liệu mẫu
+GET {{api}}/{{parentId}}
+Authorization: Bearer {{token}}
+
+### Tạo phòng con. Response 201 trả ID mới và header Location.
+POST {{api}}
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "name": "Phòng Đào tạo",
+  "description": "Phòng ban tạo từ Rider HTTP Client",
+  "parentId": "{{parentId}}"
+}
+
+> {%
+    if (response.status === 201) client.global.set("departmentId", response.body.id);
+%}
+
+### Sửa phòng ban vừa tạo
+PUT {{api}}/{{departmentId}}
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "name": "Phòng Đào tạo nội bộ",
+  "parentId": "{{parentId}}"
+}
+
+### Xóa mềm phòng ban vừa tạo
+DELETE {{api}}/{{departmentId}}
+Authorization: Bearer {{token}}

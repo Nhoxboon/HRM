@@ -1,0 +1,102 @@
+@gateway = http://localhost:9000/api/v1/hr
+@demoPosition = 9f0bd5b1-6c97-45e4-9b48-d403787bfc01
+@demoRequest = bd44a88b-85c5-4656-bae8-5497a31f0801
+
+### Danh mục vị trí trên /apply. Không cần Bearer token.
+GET {{gateway}}/positions/all
+
+### Danh mục yêu cầu tuyển dụng trên /apply.
+GET {{gateway}}/recruitment-requests/all
+
+### Tải CV mẫu trên môi trường thử nghiệm. Đặt cvPath trỏ tới một tệp PDF thật.
+POST {{gateway}}/public/candidates/upload-cv
+Content-Type: multipart/form-data; boundary=RecruitmentRiderBoundary
+
+--RecruitmentRiderBoundary
+Content-Disposition: form-data; name="file"; filename="cv-rider.pdf"
+Content-Type: application/pdf
+
+< {{cvPath}}
+--RecruitmentRiderBoundary--
+
+> {%
+    client.test("Upload trả định danh xem riêng của CV", () => {
+        client.assert(response.status === 200 && Boolean(response.body.id));
+    });
+    if (response.status === 200) client.global.set("practiceCvAccess", response.body.id);
+%}
+
+### Xem CV mới tải bằng đúng đường dẫn mà React tạo.
+GET {{gateway}}/file-descriptions/{{practiceCvAccess}}/view
+
+### Nộp hồ sơ mẫu cùng CV. Định danh trong response dùng để sửa hồ sơ vừa nộp.
+POST {{gateway}}/public/candidates
+Content-Type: application/json
+
+{
+  "firstName": "Người",
+  "lastName": "Thực hành",
+  "displayName": "Người thực hành Rider",
+  "phoneNumber": "0901234567",
+  "positionId": "{{demoPosition}}",
+  "recruitmentRequestId": "{{demoRequest}}",
+  "cvFileId": "{{practiceCvAccess}}"
+}
+
+> {%
+    client.test("Nộp thành công và trả mã ứng viên", () => {
+        client.assert(response.status === 201 && Boolean(response.body.candidateCode));
+    });
+    if (response.status === 201) {
+        client.global.set("practiceApplicationAccess", response.body.id);
+        client.global.set("practiceCandidateCode", response.body.candidateCode);
+    }
+%}
+
+### Sửa hồ sơ với định danh nhận lúc nộp. File đã gắn được giữ lại.
+PUT {{gateway}}/public/candidates/{{practiceApplicationAccess}}
+Content-Type: application/json
+
+{
+  "displayName": "Người thực hành Rider",
+  "phoneNumber": "0901234567",
+  "positionId": "{{demoPosition}}",
+  "recruitmentRequestId": "{{demoRequest}}",
+  "workExperience": "Đã cập nhật từ Rider HTTP Client."
+}
+
+### Đăng nhập Admin hoặc HR trong gateway.http trước khi đọc dữ liệu nội bộ.
+POST {{gateway}}/recruitment-requests/search
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "keyword": "REQ-DEMO-01",
+  "pageIndex": 0,
+  "pageSize": 10
+}
+
+### Tìm hồ sơ vừa nộp trong màn hình quản trị.
+POST {{gateway}}/candidates/search
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "candidateCode": "{{practiceCandidateCode}}",
+  "pageIndex": 0,
+  "pageSize": 10
+}
+
+> {%
+    const candidate = response.body.content?.[0];
+    if (response.status === 200 && candidate) client.global.set("practiceCandidateId", candidate.id);
+%}
+
+### Điểm là dữ liệu do HR quản lý.
+PUT {{gateway}}/candidates/{{practiceCandidateId}}/score
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "score": 85
+}

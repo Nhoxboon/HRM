@@ -1,0 +1,55 @@
+@gateway = http://localhost:9000/api/v1/hr
+
+### Chạy gateway.http để đăng nhập bằng HR hoặc Admin. Lấy một ca có giờ vào và giờ ra để thử trên database riêng.
+POST {{gateway}}/staff-work-schedules/timekeeping/search
+Authorization: Bearer {{gatewayToken}}
+Content-Type: application/json
+
+{
+  "period": "month",
+  "keyword": "NV-DEMO-01",
+  "pageIndex": 0,
+  "pageSize": 10
+}
+
+> {%
+    client.test("Có phân trang và số ca theo các thẻ", () => {
+        client.assert(response.status === 200);
+        client.assert(Array.isArray(response.body.page.content));
+        client.assert(typeof response.body.summary.present === "number");
+    });
+    const row = response.status === 200 && response.body.page.content.find(
+        row => row.checkIn && row.checkOut && !row.isLocked && (row.status === "present" || row.status === "late")
+    );
+    if (row) {
+        client.global.set("timekeepingId", row.id);
+        client.global.set("timekeepingModifiedAt", row.modifiedAt);
+        client.global.set("timekeepingCheckIn", row.checkIn);
+        client.global.set("timekeepingCheckOut", row.checkOut);
+        client.global.set("timekeepingStatus", row.status);
+    }
+%}
+
+### Điều chỉnh ghi chú cho ca vừa chọn. Chạy request trên trước để có phiên bản ca hiện tại.
+PATCH {{gateway}}/staff-work-schedules/{{timekeepingId}}/timekeeping
+Authorization: Bearer {{gatewayToken}}
+Content-Type: application/json
+
+{
+  "checkIn": "{{timekeepingCheckIn}}",
+  "checkOut": "{{timekeepingCheckOut}}",
+  "status": "{{timekeepingStatus}}",
+  "modifiedAt": "{{timekeepingModifiedAt}}",
+  "note": "Điều chỉnh thử trong Rider"
+}
+
+### Dùng token Employee để thấy 403
+POST {{gateway}}/staff-work-schedules/timekeeping/search
+Authorization: Bearer {{gatewayToken}}
+Content-Type: application/json
+
+{
+  "period": "today",
+  "pageIndex": 0,
+  "pageSize": 10
+}

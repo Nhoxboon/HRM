@@ -1,0 +1,88 @@
+@gateway = http://localhost:9000/api/v1/hr
+@employeeId = 7a411dec-1482-4ad5-89c0-f0abd24a0204
+
+### Đăng nhập bằng gateway.http trước. Với demo-employee, kết quả có staffId bằng ID hồ sơ.
+GET {{gateway}}/auth/me
+Authorization: Bearer {{gatewayToken}}
+
+### Hồ sơ nhân viên của tài khoản đang đăng nhập. Tài khoản chưa có nhân viên nhận JSON null.
+GET {{gateway}}/staff/current
+Authorization: Bearer {{gatewayToken}}
+
+### Đăng nhập lại bằng demo-admin từ đây. Tìm nhân viên theo mã với phân trang bắt đầu từ 0.
+POST {{gateway}}/staff/search
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "staffCode": "NV-DEMO",
+  "pageIndex": 0,
+  "pageSize": 10,
+  "sortBy": "staffCode",
+  "sortDirection": "ASC"
+}
+
+### Chi tiết có chức vụ và hợp đồng cùng ID hồ sơ.
+GET {{gateway}}/staff/{{employeeId}}
+Authorization: Bearer {{gatewayToken}}
+
+### Tìm hợp đồng của một nhân viên.
+POST {{gateway}}/labour-agreements/search
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "staffId": "{{employeeId}}",
+  "pageIndex": 0,
+  "pageSize": 10
+}
+
+### Tạo nhân viên và hồ sơ trong một lần ghi. Chạy các request ghi trên database thử nghiệm.
+POST {{gateway}}/staff
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "staffCode": "NV-RIDER-{{$uuid}}",
+  "displayName": "Nhân viên thực hành Rider",
+  "email": "rider-{{$uuid}}@example.invalid",
+  "startDate": "2026-01-15"
+}
+
+> {%
+    client.test("Tạo nhân viên và hồ sơ cùng ID", () => {
+        client.assert(response.status === 201 && response.body.id === response.body.personId);
+    });
+    if (response.status === 201) client.global.set("practiceStaffId", response.body.id);
+%}
+
+### Tạo hợp đồng thử với cùng ID nhân viên.
+POST {{gateway}}/labour-agreements
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "staff": { "id": "{{practiceStaffId}}" },
+  "labourAgreementNumber": "HD-RIDER-{{$uuid}}",
+  "contractType": 4,
+  "startDate": "2026-01-15",
+  "endDate": "2026-07-15",
+  "durationMonths": 6,
+  "salary": 12000000,
+  "agreementStatus": 1
+}
+
+> {%
+    client.test("Hợp đồng trả về nhân viên đã chọn", () => {
+        client.assert(response.status === 201 && response.body.staff.id === client.global.get("practiceStaffId"));
+    });
+    if (response.status === 201) client.global.set("practiceAgreementId", response.body.id);
+%}
+
+### Xóa mềm hợp đồng thử.
+DELETE {{gateway}}/labour-agreements/{{practiceAgreementId}}
+Authorization: Bearer {{gatewayToken}}
+
+### Xóa mềm nhân viên thử.
+DELETE {{gateway}}/staff/{{practiceStaffId}}
+Authorization: Bearer {{gatewayToken}}

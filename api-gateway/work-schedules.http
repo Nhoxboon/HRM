@@ -1,0 +1,82 @@
+@gateway = http://localhost:9000/api/v1/hr
+@employeeId = 7a411dec-1482-4ad5-89c0-f0abd24a0204
+@practiceDate = 2026-12-10
+
+### Đăng nhập bằng gateway.http trước. Employee chỉ thấy lịch gắn với tài khoản của mình.
+POST {{gateway}}/staff-work-schedules/search
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "staffId": "{{employeeId}}",
+  "fromDate": "2026-11-30T17:00:00Z",
+  "toDate": "2026-12-02T16:59:59.999Z",
+  "pageIndex": 0,
+  "pageSize": 100,
+  "sortBy": "workingDate",
+  "sortDirection": "ASC"
+}
+
+### Kết quả mẫu là 1.5 ngày công. Dùng cùng token Employee.
+GET {{gateway}}/staff-work-schedules/working-days?fromDate=2026-12-01&toDate=2026-12-02
+Authorization: Bearer {{gatewayToken}}
+
+### Employee thử check-in trên database thử nghiệm. Server lấy ngày giờ hiện tại.
+POST {{gateway}}/staff-work-schedules/attendance
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "action": "check-in",
+  "shiftWorkType": 3
+}
+
+### Employee thử check-out qua multipart, cùng hợp đồng JSON part data của client cũ.
+POST {{gateway}}/staff-work-schedules/attendance
+Content-Type: multipart/form-data; boundary=WorkScheduleRiderBoundary
+Authorization: Bearer {{gatewayToken}}
+
+--WorkScheduleRiderBoundary
+Content-Disposition: form-data; name="data"; filename="attendance.json"
+Content-Type: application/json
+
+{ "action": "check-out" }
+--WorkScheduleRiderBoundary--
+
+### Đăng nhập lại bằng HR. Chọn ngày thực hành chưa phân ca cho nhân viên.
+POST {{gateway}}/staff-work-schedules
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{
+  "staffId": "{{employeeId}}",
+  "workingDate": "{{practiceDate}}",
+  "shiftWorkType": 1,
+  "checkIn": "{{practiceDate}}T08:30:00",
+  "checkOut": "{{practiceDate}}T12:00:00"
+}
+
+> {%
+    client.test("Ca sáng đủ giờ được tính nửa công", () => {
+        client.assert(response.status === 201 && response.body.workingDays === 0.5);
+    });
+    if (response.status === 201) client.global.set("practiceScheduleId", response.body.id);
+%}
+
+### Khóa ca thực hành.
+PATCH {{gateway}}/staff-work-schedules/{{practiceScheduleId}}/lock
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{ "isLocked": true }
+
+### Mở khóa trước khi xóa mềm ca thực hành.
+PATCH {{gateway}}/staff-work-schedules/{{practiceScheduleId}}/lock
+Content-Type: application/json
+Authorization: Bearer {{gatewayToken}}
+
+{ "isLocked": false }
+
+### Xóa mềm ca vừa tạo. Mong đợi 204.
+DELETE {{gateway}}/staff-work-schedules/{{practiceScheduleId}}
+Authorization: Bearer {{gatewayToken}}
