@@ -1,13 +1,13 @@
 using System.Data;
-using backend_dotnet.Data;
 using backend_dotnet.Entities;
+using backend_dotnet.Repositories;
 using backend_dotnet.Security;
 using backend_dotnet.Storage;
-using Microsoft.EntityFrameworkCore;
 
 namespace backend_dotnet.Services;
 
-public sealed class FileService(HrmDbContext db, MinioObjectStore storage, ILogger<FileService> logger)
+public sealed class FileService(FileRepository repository, HrmUnitOfWork unitOfWork, MinioObjectStore storage,
+    ILogger<FileService> logger)
 {
     public const long MaxFileBytes = 10 * 1024 * 1024;
     public const long MaxAvatarBytes = 5 * 1024 * 1024;
@@ -52,7 +52,7 @@ public sealed class FileService(HrmDbContext db, MinioObjectStore storage, ILogg
         };
 
         await storage.PutAsync(file.ObjectKey, content, file.ContentSize, file.ContentType, cancellationToken);
-        db.Files.Add(file);
+        repository.Add(file);
         if (avatarFor is not null)
         {
             avatarFor.Avatar = file;
@@ -61,9 +61,9 @@ public sealed class FileService(HrmDbContext db, MinioObjectStore storage, ILogg
         try
         {
             // EF lưu metadata và liên kết ảnh trong cùng một lần ghi. Nếu ghi lỗi, dọn object vừa tải.
-            await db.SaveChangesAsync(cancellationToken);
+            await unitOfWork.SaveChangesAsync(cancellationToken);
         }
-        catch (Exception error) when (error is DbUpdateException or OperationCanceledException)
+        catch (Exception error) when (PersistenceErrors.IsWriteFailure(error) || error is OperationCanceledException)
         {
             await CleanupUnrecordedAsync(file);
             throw;
@@ -73,26 +73,17 @@ public sealed class FileService(HrmDbContext db, MinioObjectStore storage, ILogg
 
     public async Task<StoredFile> GetAuthorizedAsync(Guid id, PersonnelAccess access, CancellationToken cancellationToken)
     {
-        var query = db.Files.AsNoTracking().Where(item => item.Id == id && !item.Voided);
-        if (!access.CanManage)
-        {
-            query = query.Where(item => item.OwnerUserId == access.UserId || db.Users.Any(user =>
-                user.Id == access.UserId && !user.Voided && user.Person != null && !user.Person.Voided &&
-                (user.Person.AvatarId == item.Id || user.Person.Certificates.Any(cert => !cert.Voided && cert.FileId == item.Id))));
-        }
-        return await query.SingleOrDefaultAsync(cancellationToken) ?? throw MissingFile();
+        return await repository.FindAuthorizedAsync(id, access, cancellationToken) ?? throw MissingFile();
     }
 
     public async Task<StoredFile> GetForViewAsync(Guid id, CancellationToken cancellationToken) =>
-        await db.Files.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id && !item.Voided, cancellationToken)
+        await repository.FindForViewAsync(id, cancellationToken)
         ?? throw MissingFile();
 
     public async Task<StoredFile> GetCvForViewAsync(Guid accessId, CancellationToken token)
     {
         var now = DateTimeOffset.UtcNow;
-        return await db.Files.AsNoTracking().SingleOrDefaultAsync(file => file.CvAccessId == accessId && !file.Voided &&
-            (file.PublicCvPendingUntil > now || db.Candidates.Any(candidate =>
-                candidate.CvFileId == file.Id && !candidate.Voided && !candidate.Person.Voided)), token)
+        return await repository.FindPublicCvAsync(accessId, now, token)
             ?? throw MissingFile();
     }
 
@@ -101,27 +92,21 @@ public sealed class FileService(HrmDbContext db, MinioObjectStore storage, ILogg
 
     public async Task DeleteAsync(Guid id, CancellationToken cancellationToken)
     {
-        await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken))
+        await using (var transaction = await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken))
         {
-            var file = await db.Files.FindAsync([id], cancellationToken) ?? throw MissingFile();
+            var file = await repository.FindForDeleteAsync(id, cancellationToken) ?? throw MissingFile();
             if (!file.Voided)
             {
-                var inUse = await db.Persons.AnyAsync(item => item.AvatarId == id && !item.Voided, cancellationToken)
-                    || await db.Certificates.AnyAsync(item => item.FileId == id && !item.Voided && !item.Person.Voided,
-                        cancellationToken)
-                    || await db.Candidates.AnyAsync(item => item.CvFileId == id && !item.Voided && !item.Person.Voided,
-                        cancellationToken)
-                    || await db.FaceRegistrations.AnyAsync(item => item.ManualImageId == id && !item.Voided && !item.Person.Voided,
-                        cancellationToken);
+                var inUse = await repository.IsReferencedAsync(id, cancellationToken);
                 if (inUse) throw new FileInUseException();
                 file.Voided = true;
                 file.UpdatedAt = DateTimeOffset.UtcNow;
-                await db.SaveChangesAsync(cancellationToken);
+                await unitOfWork.SaveChangesAsync(cancellationToken);
             }
             await transaction.CommitAsync(cancellationToken);
         }
         // Ẩn metadata trước. Nếu MinIO lỗi, DELETE lần sau thử xóa object lại.
-        var deleted = await db.Files.FindAsync([id], cancellationToken) ?? throw MissingFile();
+        var deleted = await repository.FindForDeleteAsync(id, cancellationToken) ?? throw MissingFile();
         await storage.RemoveAsync(deleted.ObjectKey, cancellationToken);
     }
 
@@ -141,7 +126,7 @@ public sealed class FileService(HrmDbContext db, MinioObjectStore storage, ILogg
         try
         {
             // Nếu xác nhận lưu bị mất sau commit, metadata đã tồn tại và vẫn cần object.
-            if (!await db.Files.AsNoTracking().AnyAsync(item => item.Id == file.Id, timeout.Token))
+            if (!await repository.ExistsAsync(file.Id, timeout.Token))
                 await storage.RemoveAsync(file.ObjectKey, timeout.Token);
         }
         catch (Exception error)

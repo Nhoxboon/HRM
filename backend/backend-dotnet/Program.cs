@@ -2,20 +2,21 @@ using backend_dotnet.Contracts;
 using backend_dotnet.Controllers;
 using backend_dotnet.Data;
 using backend_dotnet.Messaging;
+using backend_dotnet.Repositories;
 using backend_dotnet.Security;
 using backend_dotnet.Services;
 using backend_dotnet.Storage;
-using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 const string readinessTag = "ready";
 var seedAccounts = args.Contains("--seed-auth-users", StringComparer.Ordinal);
 var prepareFaceBucket = args.Contains("--prepare-face-bucket", StringComparer.Ordinal);
 var builder = WebApplication.CreateBuilder(args.Where(arg => arg is not ("--seed-auth-users" or "--prepare-face-bucket")).ToArray());
 
-// DI: mỗi HTTP request dùng một DbContext và một DepartmentService cùng scope.
+// Mỗi request hoặc worker scope dùng chung một DbContext cho các repository và unit of work.
 var connectionString = builder.Configuration.GetConnectionString("HrmDatabase");
 if (string.IsNullOrWhiteSpace(connectionString))
 {
@@ -26,6 +27,7 @@ if (string.IsNullOrWhiteSpace(connectionString))
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddDbContext<HrmDbContext>(options => options.UseNpgsql(connectionString, postgres =>
     postgres.MigrationsHistoryTable("__EFMigrationsHistory", HrmDbContext.Schema)));
+builder.Services.AddHrmRepositories();
 builder.Services.AddHealthChecks()
     .AddCheck("postgresql", new PostgresHealthCheck(connectionString), tags: [readinessTag],
         timeout: TimeSpan.FromSeconds(PostgresHealthCheck.TimeoutSeconds));

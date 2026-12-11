@@ -1,8 +1,7 @@
 using System.Text.Json;
 using backend_dotnet.Contracts;
-using backend_dotnet.Data;
+using backend_dotnet.Repositories;
 using backend_dotnet.Services;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
@@ -128,17 +127,12 @@ public sealed class AiRabbitWorker(IServiceScopeFactory scopeFactory, IOptions<A
     private async Task<bool> PublishNextAsync(IChannel channel, CancellationToken token)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<HrmDbContext>();
-        await using var transaction = await db.Database.BeginTransactionAsync(token);
-        // Khóa dòng cũ nhất để nhiều instance không gửi đảo thứ tự duyệt và bỏ duyệt.
-        var pending = await db.FaceApprovalOutbox.FromSqlRaw("""
-            SELECT * FROM hrm.face_approval_outbox
-            WHERE "PublishedAt" IS NULL ORDER BY "Id" LIMIT 1 FOR UPDATE
-            """).ToListAsync(token);
-        var item = pending.SingleOrDefault();
+        var repository = scope.ServiceProvider.GetRequiredService<OutboxRepository>();
+        var unitOfWork = scope.ServiceProvider.GetRequiredService<HrmUnitOfWork>();
+        await using var transaction = await unitOfWork.BeginTransactionAsync(token);
+        var item = await repository.LockNextFaceApprovalAsync(token);
         if (item is null) return false;
-        var aiId = await db.FaceRegistrations.Where(face => face.Id == item.FaceRegistrationId)
-            .Select(face => face.AiEmbeddingId).SingleAsync(token)
+        var aiId = await repository.GetAiEmbeddingIdAsync(item.FaceRegistrationId, token)
             ?? throw new InvalidOperationException("Bản tin duyệt cần ID embedding của AI.");
         var body = JsonSerializer.SerializeToUtf8Bytes(new FaceApprovalEvent(aiId, item.FaceRegistrationId,
             item.IsActive, item.ApprovedBy), Json);
@@ -150,7 +144,7 @@ public sealed class AiRabbitWorker(IServiceScopeFactory scopeFactory, IOptions<A
         };
         await channel.BasicPublishAsync(Approval + ".exchange", Approval + ".key", mandatory: true, properties, body, token);
         item.PublishedAt = VietnamTime.ToStorageTime(clock.GetUtcNow());
-        await db.SaveChangesAsync(token);
+        await unitOfWork.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
         return true;
     }

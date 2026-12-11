@@ -1,16 +1,15 @@
 using System.Data;
 using backend_dotnet.Contracts;
-using backend_dotnet.Data;
 using backend_dotnet.Entities;
-using Microsoft.EntityFrameworkCore;
+using backend_dotnet.Repositories;
 
 namespace backend_dotnet.Services;
 
-public sealed class PayrollCalculationService(HrmDbContext db)
+public sealed class PayrollCalculationService(PayrollCalculationRepository repository, HrmUnitOfWork unitOfWork)
 {
     public async Task<CalculateSalaryResponse> CalculateOneAsync(CalculateSalaryRequest request, CancellationToken token)
     {
-        var staffId = PayrollQueries.RequiredId(request.StaffId, null, "nhân viên");
+        var staffId = PayrollRules.RequiredId(request.StaffId, null, "nhân viên");
         return (await CalculateAsync(request, staffId, token)).Single();
     }
 
@@ -24,23 +23,19 @@ public sealed class PayrollCalculationService(HrmDbContext db)
         CancellationToken token)
     {
         // Đọc cùng một ảnh chụp dữ liệu và lưu cả đợt trong một transaction PostgreSQL.
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
-        var periodId = PayrollQueries.RequiredId(request.SalaryPeriodId, null, "kỳ lương");
-        var period = await PayrollQueries.RequireAsync(db.SalaryPeriods, periodId, "kỳ lương", token);
-        var activeStaff = db.Staff.AsNoTracking().Include(item => item.Person).Include(item => item.SalaryTemplate)
-            .Where(item => !item.Voided && !item.Person.Voided);
+        await using var transaction = await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        var periodId = PayrollRules.RequiredId(request.SalaryPeriodId, null, "kỳ lương");
+        var period = await repository.GetPeriodForUpdateAsync(periodId, token);
         var staff = staffId is Guid id
-            ? new[] { await activeStaff.SingleOrDefaultAsync(item => item.Id == id, token)
+            ? new[] { await repository.FindActiveStaffAsync(id, token)
                 ?? throw new CatalogNotFoundException("Không tìm thấy nhân viên.") }
-            : await activeStaff.Where(item => item.SalaryTemplate != null && !item.SalaryTemplate.Voided)
-                .OrderBy(item => item.StaffCode).ThenBy(item => item.Id).ToArrayAsync(token);
+            : await repository.ListStaffWithTemplatesAsync(token);
         if (staff.Any(item => item.SalaryTemplate is not { Voided: false }))
             throw new PersonnelValidationException("Nhân viên chưa được gán mẫu lương đang hoạt động.");
 
-        var existingResults = db.SalaryResults.Where(item => item.SalaryPeriodId == periodId && !item.Voided);
         if (request.SalaryResultId is Guid requestedId)
         {
-            var requestedResult = await PayrollQueries.RequireAsync(existingResults, requestedId, "bảng lương của kỳ", token);
+            var requestedResult = await repository.GetRequestedResultAsync(periodId, requestedId, token);
             if (staff.Any(item => item.SalaryTemplateId != requestedResult.SalaryTemplateId))
                 throw new PersonnelValidationException("Bảng lương không dùng mẫu đã gán cho nhân viên.");
         }
@@ -48,27 +43,13 @@ public sealed class PayrollCalculationService(HrmDbContext db)
 
         var templateIds = staff.Select(item => item.SalaryTemplateId!.Value).Distinct().ToArray();
         var staffIds = staff.Select(item => item.Id).ToArray();
-        var templateItems = (await db.SalaryTemplateItems.AsNoTracking()
-            .Where(item => templateIds.Contains(item.SalaryTemplateId) && !item.Voided).ToListAsync(token))
+        var templateItems = (await repository.ListTemplateItemsAsync(templateIds, token))
             .ToLookup(item => item.SalaryTemplateId);
-        var results = await existingResults.Where(item => templateIds.Contains(item.SalaryTemplateId))
-            .ToDictionaryAsync(item => item.SalaryTemplateId, token);
-        var savedItems = (await db.SalaryResultItems
-            .Where(item => staffIds.Contains(item.StaffId) && !item.Voided && !item.SalaryResult.Voided &&
-                item.SalaryResult.SalaryPeriodId == periodId)
-            .Include(item => item.SalaryResult).Include(item => item.Details.Where(detail => !detail.Voided))
-            .ToListAsync(token)).ToLookup(item => item.StaffId);
+        var results = await repository.FindResultsByTemplateAsync(periodId, templateIds, token);
+        var savedItems = (await repository.ListSavedItemsAsync(staffIds, periodId, token)).ToLookup(item => item.StaffId);
 
-        var schedules = (await WorkScheduleService.CompletedSchedules(db, period.StartDate, period.EndDate)
-            .Where(item => staffIds.Contains(item.StaffId))
-            .Select(item => new WorkedShift(item.StaffId, item.WorkingDate, item.ShiftWorkType == ShiftWorkType.FullDay ? 1m : 0.5m))
-            .ToListAsync(token)).ToLookup(item => item.StaffId);
-        var agreements = (await db.LabourAgreements.AsNoTracking()
-            .Where(item => staffIds.Contains(item.StaffId) && !item.Voided && item.Salary != null &&
-                (item.AgreementStatus == 2 || ((item.AgreementStatus == 3 || item.AgreementStatus == 4) && item.EndDate != null)) &&
-                item.StartDate <= period.EndDate && (item.EndDate == null || item.EndDate >= period.StartDate))
-            .OrderByDescending(item => item.StartDate).ThenByDescending(item => item.SignedDate.HasValue)
-            .ThenByDescending(item => item.SignedDate).ThenBy(item => item.Id).ToListAsync(token)).ToLookup(item => item.StaffId);
+        var schedules = (await repository.ListWorkedShiftsAsync(period.StartDate, period.EndDate, staffIds, token)).ToLookup(item => item.StaffId);
+        var agreements = (await repository.ListAgreementsAsync(staffIds, period.StartDate, period.EndDate, token)).ToLookup(item => item.StaffId);
 
         var response = new List<CalculateSalaryResponse>();
         foreach (var employee in staff)
@@ -88,14 +69,14 @@ public sealed class PayrollCalculationService(HrmDbContext db)
                     Name = ClipName($"{period.Name} - {template.Name}")
                 };
                 results.Add(template.Id, result);
-                db.SalaryResults.Add(result);
+                repository.AddResult(result);
             }
 
             var staffResult = saved.SingleOrDefault();
             if (staffResult is null)
             {
                 staffResult = new SalaryResultItem { SalaryResult = result, SalaryResultId = result.Id, StaffId = employee.Id };
-                db.SalaryResultItems.Add(staffResult);
+                repository.AddItem(staffResult);
             }
             SaveLines(staffResult, templateItems[template.Id], lines);
             var total = PayrollRules.TotalLine(lines, line => line.Code)!.Value;
@@ -103,7 +84,7 @@ public sealed class PayrollCalculationService(HrmDbContext db)
                 period.Id, period.Name, total, lines));
         }
 
-        await db.SaveChangesAsync(token);
+        await unitOfWork.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
         return response;
     }
@@ -163,14 +144,13 @@ public sealed class PayrollCalculationService(HrmDbContext db)
             if (!active.Remove(line.SalaryTemplateItemId, out var detail))
             {
                 detail = new SalaryResultItemDetail { SalaryResultItem = result, SalaryResultItemId = result.Id };
-                db.SalaryResultItemDetails.Add(detail);
+                repository.AddDetail(detail);
             }
             PayrollRules.SetLine(detail, definitions[line.SalaryTemplateItemId], line.Value);
         }
-        foreach (var stale in active.Values) PayrollQueries.Void(stale);
+        foreach (var stale in active.Values) PayrollRules.Void(stale);
         result.UpdatedAt = DateTimeOffset.UtcNow;
     }
 
     private static string ClipName(string name) => name.Length <= 255 ? name : name[..255];
-    private sealed record WorkedShift(Guid StaffId, DateOnly Date, decimal Days);
 }

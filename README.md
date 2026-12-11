@@ -11,6 +11,8 @@ HRM-AI quản lý phòng ban, nhân viên, hợp đồng, tuyển dụng, lịch
 | ASP.NET Core, EF Core và Npgsql | `backend/` | `5108` | JWT, phân quyền Admin/HR/Manager/Employee, nghiệp vụ HR và EF migrations cho schema `hrm` |
 | Python và FastAPI | `AI-Service/` | `8000` | Đăng ký khuôn mặt và xác minh chấm công qua camera |
 
+HR API đi theo luồng **Controller → Service → Repository → EF Core → PostgreSQL**. Service xử lý quy tắc nghiệp vụ và chọn phạm vi transaction. Repository thực thi truy vấn. Unit of work và các repository trong cùng request hoặc lượt xử lý nền dùng chung một `HrmDbContext`. [Đăng ký repository](backend/backend-dotnet/Repositories/RepositoryRegistration.cs) · [Unit of work](backend/backend-dotnet/Repositories/HrmUnitOfWork.cs)
+
 FastAPI dùng **RetinaFace** để phát hiện khuôn mặt, **ArcFace** để tạo vector 512 chiều và **Silent-Face-Anti-Spoofing** để kiểm tra giả mạo khi chấm công. Model chạy trong dịch vụ Python và không yêu cầu API key AI bên ngoài. RabbitMQ chuyển sự kiện giữa FastAPI và HR API. MinIO lưu tệp và ảnh. Email lương đi qua outbox PostgreSQL rồi được gửi bằng SMTP khi bật cấu hình. [Mã nhận diện](AI-Service/app/services/face_recognition.py) · [Mã chống giả mạo](AI-Service/app/services/anti_spoof.py)
 
 HR API có tác vụ đánh dấu vắng theo giờ Việt Nam, ghi người tạo và người sửa cho dữ liệu nghiệp vụ mới, và hỗ trợ lọc hồ sơ khuôn mặt bằng `isActive` và `modelVersion`. [Tác vụ chấm công](backend/backend-dotnet/Services/AttendanceAbsenceWorker.cs) · [Audit người thao tác](backend/backend-dotnet/Data/HrmDbContext.cs) · [Tìm kiếm khuôn mặt](backend/backend-dotnet/Services/FaceRegistrationService.cs)

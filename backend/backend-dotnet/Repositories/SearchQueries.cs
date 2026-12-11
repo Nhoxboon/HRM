@@ -2,7 +2,7 @@ using System.Linq.Expressions;
 using backend_dotnet.Contracts;
 using Microsoft.EntityFrameworkCore;
 
-namespace backend_dotnet.Services;
+namespace backend_dotnet.Repositories;
 
 internal static class SearchQueries
 {

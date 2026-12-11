@@ -1,9 +1,8 @@
-using backend_dotnet.Data;
 using backend_dotnet.Entities;
+using backend_dotnet.Repositories;
 using MailKit;
 using MailKit.Net.Smtp;
 using MailKit.Security;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using MimeKit;
 
@@ -55,17 +54,11 @@ public sealed class SalaryEmailWorker(IServiceScopeFactory scopes, IOptions<Sala
     private async Task<bool> ProcessOneAsync(CancellationToken token)
     {
         await using var scope = scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<HrmDbContext>();
-        await using var transaction = await db.Database.BeginTransactionAsync(token);
-        var now = time.GetUtcNow();
-        // Mỗi worker khóa một thư. Các instance khác tiếp tục với thư kế tiếp.
-        var ready = await db.SalaryEmailOutbox.FromSqlInterpolated($"""
-            SELECT * FROM hrm.salary_email_outbox
-            WHERE "SentAt" IS NULL AND "FailedAt" IS NULL AND "NextAttemptAt" <= {now}
-            ORDER BY "NextAttemptAt", "Id" LIMIT 1 FOR UPDATE SKIP LOCKED
-            """).ToListAsync(token);
-        if (ready.Count == 0) return false;
-        var email = ready[0];
+        var repository = scope.ServiceProvider.GetRequiredService<OutboxRepository>();
+        var unitOfWork = scope.ServiceProvider.GetRequiredService<HrmUnitOfWork>();
+        await using var transaction = await unitOfWork.BeginTransactionAsync(token);
+        var email = await repository.LockNextSalaryEmailAsync(time.GetUtcNow(), token);
+        if (email is null) return false;
         email.Attempts++;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
@@ -87,7 +80,7 @@ public sealed class SalaryEmailWorker(IServiceScopeFactory scopes, IOptions<Sala
                 email.Id, email.Attempts, error.GetType().Name);
         }
 
-        await db.SaveChangesAsync(token);
+        await unitOfWork.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
         return true;
     }

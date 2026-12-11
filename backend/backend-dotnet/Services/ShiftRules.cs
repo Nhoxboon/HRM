@@ -4,6 +4,12 @@ namespace backend_dotnet.Services;
 
 internal static class ShiftRules
 {
+    public const string Present = "present";
+    public const string Late = "late";
+    public const string Absent = "absent";
+    public const string Leave = "leave";
+    public const string Pending = "pending";
+
     public const int MorningStartMinutes = 8 * 60 + 30;
     public const int AfternoonStartMinutes = 13 * 60 + 30;
 

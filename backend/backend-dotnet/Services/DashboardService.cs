@@ -1,12 +1,11 @@
 using System.Data;
 using System.Globalization;
 using backend_dotnet.Contracts;
-using backend_dotnet.Data;
-using Microsoft.EntityFrameworkCore;
+using backend_dotnet.Repositories;
 
 namespace backend_dotnet.Services;
 
-public sealed class DashboardService(HrmDbContext db, TimeProvider time)
+public sealed class DashboardService(DashboardRepository repository, HrmUnitOfWork unitOfWork, TimeProvider time)
 {
     public async Task<DashboardStatsDto> GetStatsAsync(string? monthKey, CancellationToken token)
     {
@@ -15,20 +14,18 @@ public sealed class DashboardService(HrmDbContext db, TimeProvider time)
         var monthEnd = VietnamTime.FromLocal(last.ToDateTime(TimeOnly.MaxValue));
 
         // Tất cả thẻ thống kê đọc cùng một ảnh dữ liệu PostgreSQL trong request.
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
-        var users = await db.Users.LongCountAsync(item => !item.Voided && item.CreatedAt <= monthEnd, token);
-        var departments = await db.Departments.LongCountAsync(item => !item.Voided && item.CreatedAt <= monthEnd, token);
-        var templates = await db.SalaryTemplates.LongCountAsync(item => !item.Voided && item.CreatedAt <= monthEnd, token);
-        var employees = await db.Staff.LongCountAsync(item => !item.Voided && !item.Person.Voided &&
-            item.CreatedAt <= monthEnd, token);
-        var recruitingPositions = await db.RecruitmentRequests.Where(item => !item.Voided && !item.Position.Voided &&
-                item.CreatedAt <= monthEnd && item.ProposalDate <= last)
-            .Select(item => item.PositionId).Distinct().LongCountAsync(token);
-        var completed = await WorkScheduleService.CompletedSchedules(db, first, last).LongCountAsync(token);
+        await using var transaction = await unitOfWork.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
+        var users = await repository.CountUsersAsync(monthEnd, token);
+        var departments = await repository.CountDepartmentsAsync(monthEnd, token);
+        var templates = await repository.CountSalaryTemplatesAsync(monthEnd, token);
+        var employees = await repository.CountStaffAsync(monthEnd, token);
+        // Đồng bộ theo Java, đếm toàn bộ yêu cầu tuyển dụng, kể cả bản ghi đã xóa mềm.
+        var recruitmentRequestCount = await repository.CountRecruitmentRequestsAsync(token);
+        var completed = await repository.CountCompletedSchedulesAsync(first, last, token);
         await transaction.CommitAsync(token);
 
         return new(first.ToString("MM-yyyy", CultureInfo.InvariantCulture), new(users),
-            new(departments, templates), new(employees, recruitingPositions, completed));
+            new(departments, templates), new(employees, recruitmentRequestCount, completed));
     }
 
     public async Task<DashboardSyncDto> RefreshAsync(string? monthKey, CancellationToken token)

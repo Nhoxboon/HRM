@@ -1,44 +1,23 @@
 using System.Data;
 using backend_dotnet.Contracts;
-using backend_dotnet.Data;
 using backend_dotnet.Entities;
+using backend_dotnet.Repositories;
 using backend_dotnet.Security;
 using backend_dotnet.Storage;
-using Microsoft.EntityFrameworkCore;
 
 namespace backend_dotnet.Services;
 
-public sealed class FaceRegistrationService(HrmDbContext db, FileLinks links, TimeProvider clock)
+public sealed class FaceRegistrationService(FaceRegistrationRepository repository, HrmUnitOfWork unitOfWork, FileLinks links,
+    TimeProvider clock)
 {
-    public Task<PageResponse<FaceRegistrationDto>> SearchAsync(FaceRegistrationSearchRequest request, PersonnelAccess access,
-        CancellationToken token)
-    {
-        var query = Readable(access);
-        if (request.PersonId is Guid personId) query = query.Where(item => item.PersonId == personId);
-        if (request.Id is Guid id) query = query.Where(item => item.Id == id);
-        if ((request.IsActive ?? request.Active) is bool active) query = query.Where(item => item.Active == active);
-        if (!string.IsNullOrWhiteSpace(request.ModelVersion))
-            query = query.Where(item => item.ModelVersion == request.ModelVersion);
-        if (SearchQueries.Pattern(request.Keyword) is { } keyword)
-            query = query.Where(item => EF.Functions.ILike(item.Person.DisplayName, keyword));
-        var ordered = request.SortBy switch
-        {
-            "id" => SearchQueries.Sort(query, request, item => item.Id),
-            "updatedAt" => SearchQueries.Sort(query, request, item => item.UpdatedAt),
-            "isActive" or "active" => SearchQueries.Sort(query, request, item => item.Active),
-            "modelVersion" => SearchQueries.Sort(query, request, item => item.ModelVersion),
-            "displayName" => SearchQueries.Sort(query, request, item => item.Person.DisplayName),
-            _ => SearchQueries.Sort(query, request, item => item.CreatedAt)
-        };
-        return SearchQueries.PageAsync(ordered.ThenBy(item => item.Id), request, ToDto, token);
-    }
+    public Task<PageResponse<FaceRegistrationDto>> SearchAsync(FaceRegistrationSearchRequest request, PersonnelAccess access, CancellationToken token) =>
+        repository.SearchAsync(request, access, ToDto, token);
 
     public async Task<IReadOnlyList<FaceRegistrationDto>> ForPersonAsync(Guid personId, PersonnelAccess access,
-        CancellationToken token) => (await Readable(access).Where(item => item.PersonId == personId)
-        .OrderByDescending(item => item.CreatedAt).ThenBy(item => item.Id).ToListAsync(token)).Select(ToDto).ToArray();
+        CancellationToken token) => (await repository.ListForPersonAsync(access, personId, token)).Select(ToDto).ToArray();
 
     public async Task<FaceRegistrationDto> GetAsync(Guid id, PersonnelAccess access, CancellationToken token) =>
-        ToDto(await Readable(access).SingleOrDefaultAsync(item => item.Id == id, token) ?? throw Missing());
+        ToDto(await repository.FindReadableAsync(access, id, token) ?? throw Missing());
 
     public async Task<FaceRegistrationDto> CreateManualAsync(CreateManualFaceRegistrationRequest request,
         CancellationToken token)
@@ -46,7 +25,7 @@ public sealed class FaceRegistrationService(HrmDbContext db, FileLinks links, Ti
         if (request.Person is null || request.Person.Id == Guid.Empty)
             throw new PersonnelValidationException("Cần chọn hồ sơ của người được đăng ký khuôn mặt.");
 
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        await using var transaction = await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, token);
         var person = await FindPersonAsync(request.Person.Id, token);
         var image = request.ImageUrl is { } reference ? await FindManualImageAsync(reference.Id, token) : null;
         var now = VietnamTime.ToStorageTime(clock.GetUtcNow());
@@ -57,8 +36,8 @@ public sealed class FaceRegistrationService(HrmDbContext db, FileLinks links, Ti
             Active = request.IsActive ?? request.Active ?? false,
             CreatedAt = now, UpdatedAt = now
         };
-        db.FaceRegistrations.Add(item);
-        await db.SaveChangesAsync(token);
+        repository.Add(item);
+        await unitOfWork.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
         return ToDto(item);
     }
@@ -66,7 +45,7 @@ public sealed class FaceRegistrationService(HrmDbContext db, FileLinks links, Ti
     public async Task<FaceRegistrationDto> UpdateAsync(Guid id, UpdateFaceRegistrationRequest request, string actor,
         CancellationToken token)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        await using var transaction = await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, token);
         var item = await FindAsync(id, token);
         if (item.AiEmbeddingId is null)
         {
@@ -91,7 +70,7 @@ public sealed class FaceRegistrationService(HrmDbContext db, FileLinks links, Ti
         if (!string.IsNullOrWhiteSpace(request.ModelVersion)) item.ModelVersion = request.ModelVersion.Trim();
         SetActive(item, request.IsActive ?? request.Active ?? item.Active, actor);
         item.UpdatedAt = VietnamTime.ToStorageTime(clock.GetUtcNow());
-        await db.SaveChangesAsync(token);
+        await unitOfWork.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
         return ToDto(item);
     }
@@ -102,7 +81,7 @@ public sealed class FaceRegistrationService(HrmDbContext db, FileLinks links, Ti
         SetActive(item, false, actor);
         item.Voided = true;
         item.UpdatedAt = VietnamTime.ToStorageTime(clock.GetUtcNow());
-        await db.SaveChangesAsync(token);
+        await unitOfWork.SaveChangesAsync(token);
     }
 
     internal async Task ReceiveRegistrationAsync(FaceRegistrationEvent message, CancellationToken token)
@@ -112,26 +91,23 @@ public sealed class FaceRegistrationService(HrmDbContext db, FileLinks links, Ti
             message.ModelVersion?.Length > 100 || message.ImageObjectKey is not { } key || !IsFaceObjectKey(key))
             throw new InvalidAiEventException("Bản tin đăng ký khuôn mặt không hợp lệ.");
 
-        if (await db.FaceRegistrations.AnyAsync(item => item.AiEmbeddingId == message.AiEmbeddingId, token)) return;
+        if (await repository.HasEmbeddingAsync(message.AiEmbeddingId, token)) return;
         var login = AccountQueries.Normalize(message.Username);
-        var personId = await db.Users.Where(user => !user.Voided && user.NormalizedUsername == login &&
-                user.Person != null && !user.Person.Voided && user.Person.Staff != null && !user.Person.Staff.Voided)
-            .Select(user => user.PersonId).SingleOrDefaultAsync(token)
+        var personId = await repository.FindStaffPersonIdAsync(login, token)
             ?? throw new InvalidAiEventException("Tài khoản đăng ký chưa có nhân viên đang hoạt động.");
         var now = VietnamTime.ToStorageTime(clock.GetUtcNow());
-        db.FaceRegistrations.Add(new FaceRegistration
+        repository.Add(new FaceRegistration
         {
             AiEmbeddingId = message.AiEmbeddingId, PersonId = personId, ObjectKey = key,
             Angle = message.Angle, ModelVersion = message.ModelVersion ?? "ArcFace_v1",
             CreatedAt = now, UpdatedAt = now
         });
-        await db.SaveChangesAsync(token);
+        await unitOfWork.SaveChangesAsync(token);
     }
 
     public async Task<(string Key, string ContentType, bool UseFaceBucket)> GetImageAsync(Guid id, CancellationToken token)
     {
-        var item = await db.FaceRegistrations.AsNoTracking().Include(face => face.ManualImage)
-            .SingleOrDefaultAsync(face => face.Id == id && !face.Voided && !face.Person.Voided, token) ?? throw Missing();
+        var item = await repository.FindWithImageAsync(id, token) ?? throw Missing();
         if (item.ManualImage is { Voided: false } file) return (file.ObjectKey, file.ContentType, false);
         if (item.AiEmbeddingId.HasValue && ImageContentType(item.ObjectKey) is { } contentType)
             return (item.ObjectKey, contentType, true);
@@ -160,32 +136,23 @@ public sealed class FaceRegistrationService(HrmDbContext db, FileLinks links, Ti
         item.Active = active;
         if (item.AiEmbeddingId is null) return;
         // EF lưu trạng thái duyệt và bản tin cần gửi trong cùng một SaveChanges.
-        db.FaceApprovalOutbox.Add(new FaceApprovalOutbox
+        repository.EnqueueApproval(new FaceApprovalOutbox
         {
             FaceRegistrationId = item.Id, IsActive = active, ApprovedBy = actor,
             CreatedAt = VietnamTime.ToStorageTime(clock.GetUtcNow())
         });
     }
 
-    private IQueryable<FaceRegistration> Readable(PersonnelAccess access)
-    {
-        var query = db.FaceRegistrations.AsNoTracking().Include(item => item.Person).Include(item => item.ManualImage)
-            .Where(item => !item.Voided && !item.Person.Voided);
-        return access.CanManage ? query : query.Where(item => db.Users.Any(user =>
-            user.Id == access.UserId && !user.Voided && user.PersonId == item.PersonId));
-    }
-
     private async Task<FaceRegistration> FindAsync(Guid id, CancellationToken token) =>
-        await db.FaceRegistrations.Include(item => item.Person).Include(item => item.ManualImage)
-            .SingleOrDefaultAsync(item => item.Id == id && !item.Voided && !item.Person.Voided, token) ?? throw Missing();
+        await repository.FindForUpdateAsync(id, token) ?? throw Missing();
 
     private async Task<Person> FindPersonAsync(Guid id, CancellationToken token) =>
-        await db.Persons.SingleOrDefaultAsync(person => person.Id == id && !person.Voided, token)
+        await repository.FindActivePersonAsync(id, token)
         ?? throw new CatalogNotFoundException("Không tìm thấy hồ sơ cá nhân.");
 
     private async Task<StoredFile> FindManualImageAsync(Guid id, CancellationToken token)
     {
-        var file = await db.Files.SingleOrDefaultAsync(item => item.Id == id && !item.Voided, token)
+        var file = await repository.FindActiveFileAsync(id, token)
             ?? throw new CatalogNotFoundException("Không tìm thấy tệp ảnh.");
         if (!file.ContentType.StartsWith("image/", StringComparison.Ordinal) || file.CvAccessId.HasValue)
             throw new PersonnelValidationException("Tệp đính kèm phải là ảnh trong kho hồ sơ.");

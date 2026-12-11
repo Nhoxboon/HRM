@@ -1,8 +1,6 @@
 using backend_dotnet.Contracts;
-using backend_dotnet.Data;
 using backend_dotnet.Entities;
-using backend_dotnet.Security;
-using Microsoft.EntityFrameworkCore;
+using backend_dotnet.Repositories;
 
 namespace backend_dotnet.Services;
 
@@ -26,12 +24,9 @@ internal static class AccountQueries
         new UserSummaryDto(item.UserId, item.User.Username), MapRole(item.Role), item.CreatedAt, item.UpdatedAt)
     { CreatedBy = item.CreatedBy, UpdatedBy = item.UpdatedBy };
 
-    public static async Task ProtectLastAdminAsync(HrmDbContext db, Guid userId, CancellationToken cancellationToken)
+    public static async Task ProtectLastAdminAsync(UserRoleRepository userRoles, Guid userId, CancellationToken cancellationToken)
     {
-        var admins = db.UserRoles.Where(item =>
-            !item.Voided && !item.User.Voided && !item.Role.Voided && item.Role.Name == HrmRoles.Admin);
-        if (await admins.AnyAsync(item => item.UserId == userId, cancellationToken) &&
-            !await admins.AnyAsync(item => item.UserId != userId, cancellationToken))
+        if (await userRoles.IsLastActiveAdminAsync(userId, cancellationToken))
         {
             throw new AccountException(AccountError.Validation, "Cần giữ ít nhất một tài khoản Admin đang hoạt động.");
         }

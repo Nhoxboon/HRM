@@ -2,29 +2,25 @@ using System.Data;
 using System.Security.Cryptography;
 using System.Text;
 using backend_dotnet.Contracts;
-using backend_dotnet.Data;
 using backend_dotnet.Entities;
+using backend_dotnet.Repositories;
 using backend_dotnet.Security;
-using Microsoft.EntityFrameworkCore;
+
+using static backend_dotnet.Services.ShiftRules;
 
 namespace backend_dotnet.Services;
 
-public sealed class WorkScheduleService(HrmDbContext db, TimeProvider clock)
+public sealed class WorkScheduleService(WorkScheduleRepository repository, StaffRepository staffRepository,
+    HrmUnitOfWork unitOfWork, TimeProvider clock)
 {
-    private const string Present = "present";
-    private const string Late = "late";
-    private const string Absent = "absent";
-    private const string Leave = "leave";
-    private const string Pending = "pending";
-
     public Task<PageResponse<WorkScheduleDto>> SearchAsync(WorkScheduleSearchRequest request, PersonnelAccess access,
-        CancellationToken token) => SearchQueries.PageAsync(SearchQuery(request, access), request, ToDto, token);
+        CancellationToken token) => repository.SearchAsync(request, access, ToDto, token);
 
     public async Task<IReadOnlyList<WorkScheduleDto>> ExportAsync(WorkScheduleSearchRequest request, PersonnelAccess access,
-        CancellationToken token) => (await SearchQuery(request, access).ToListAsync(token)).Select(ToDto).ToArray();
+        CancellationToken token) => (await repository.SearchAllAsync(request, access, token)).Select(ToDto).ToArray();
 
     public async Task<WorkScheduleDto> GetAsync(Guid id, CancellationToken token) =>
-        ToDto(await FindAsync(ReadSchedules().AsNoTracking(), id, token));
+        ToDto(await FindScheduleAsync(id, false, token));
 
     public async Task<TimekeepingPageDto> SearchTimekeepingAsync(TimekeepingSearchRequest request, PersonnelAccess access,
         CancellationToken token)
@@ -42,34 +38,16 @@ public sealed class WorkScheduleService(HrmDbContext db, TimeProvider clock)
         if (request.Status is not (null or Present or Late or Absent or Leave or Pending))
             throw new PersonnelValidationException("Trạng thái chấm công không hợp lệ.");
 
-        var schedules = SearchQuery(new WorkScheduleSearchRequest { Keyword = request.Keyword }, access)
-            .Where(item => item.WorkingDate >= start && item.WorkingDate <= end);
-        // Npgsql dịch cách lấy giờ Việt Nam và cách phân loại thành biểu thức SQL.
-        var classified = from item in schedules
-                         let local = TimeZoneInfo.ConvertTimeBySystemTimeZoneId(item.CheckIn!.Value.UtcDateTime, VietnamTime.ZoneId)
-                         let startMinute = item.ShiftWorkType == ShiftWorkType.Afternoon
-                             ? ShiftRules.AfternoonStartMinutes : ShiftRules.MorningStartMinutes
-                         let status = item.ShiftWorkStatus == ShiftWorkStatus.OnLeave ? Leave :
-                             item.ShiftWorkStatus == ShiftWorkStatus.Absent ? Absent :
-                             item.CheckIn == null ? Pending :
-                             local.Hour * 60 + local.Minute > startMinute ? Late : Present
-                         select new { Schedule = item, Status = status };
-
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
-        var counts = await classified.GroupBy(row => row.Status)
-            .Select(group => new { Status = group.Key, Count = group.LongCount() })
-            .ToDictionaryAsync(row => row.Status, row => row.Count, token);
-        var filtered = request.Status is null ? classified : classified.Where(row => row.Status == request.Status);
-        var page = await SearchQueries.PageAsync(filtered.OrderByDescending(row => row.Schedule.WorkingDate)
-            .ThenBy(row => row.Schedule.Id), request, row => ToTimekeepingRow(row.Schedule, row.Status), token);
+        await using var transaction = await unitOfWork.BeginTransactionAsync(IsolationLevel.RepeatableRead, token);
+        var page = await repository.SearchTimekeepingAsync(request, access, start, end, ToTimekeepingRow, token);
         await transaction.CommitAsync(token);
-        return new(page, new(counts.GetValueOrDefault(Present), counts.GetValueOrDefault(Late), counts.GetValueOrDefault(Absent)));
+        return page;
     }
 
     public async Task<TimekeepingRowDto> UpdateTimekeepingAsync(Guid id, TimekeepingUpdateRequest request,
         CancellationToken token)
     {
-        var item = await FindAsync(ReadSchedules(), id, token);
+        var item = await FindScheduleAsync(id, true, token);
         EnsureUnlocked(item);
         if (item.UpdatedAt != request.ModifiedAt)
             throw new WorkScheduleConflictException("Ca đã thay đổi. Hãy tải lại bảng chấm công trước khi cập nhật.");
@@ -99,7 +77,7 @@ public sealed class WorkScheduleService(HrmDbContext db, TimeProvider clock)
             throw new PersonnelValidationException("Trạng thái không khớp giờ vào của ca. Hãy kiểm tra lại giờ hoặc trạng thái.");
         item.AttendanceNote = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
         item.UpdatedAt = VietnamTime.ToStorageTime(clock.GetUtcNow());
-        await db.SaveChangesAsync(token);
+        await unitOfWork.SaveChangesAsync(token);
         return ToTimekeepingRow(item, request.Status);
     }
 
@@ -107,7 +85,7 @@ public sealed class WorkScheduleService(HrmDbContext db, TimeProvider clock)
         CancellationToken token)
     {
         var now = VietnamTime.ToStorageTime(clock.GetUtcNow());
-        var item = id is Guid scheduleId ? await FindAsync(ReadSchedules(), scheduleId, token)
+        var item = id is Guid scheduleId ? await FindScheduleAsync(scheduleId, true, token)
             : new StaffWorkSchedule { CreatedAt = now };
         EnsureUnlocked(item);
 
@@ -137,31 +115,31 @@ public sealed class WorkScheduleService(HrmDbContext db, TimeProvider clock)
         item.ShiftWorkStatus = ResolveStatus(item, requestedStatus);
         item.IsLocked = request.IsLocked ?? item.IsLocked;
         item.UpdatedAt = now;
-        if (!id.HasValue) db.StaffWorkSchedules.Add(item);
-        await db.SaveChangesAsync(token);
+        if (!id.HasValue) repository.Add(item);
+        await unitOfWork.SaveChangesAsync(token);
         return ToDto(item);
     }
 
     public async Task<WorkScheduleDto> SetLockedAsync(Guid id, bool isLocked, CancellationToken token)
     {
-        var item = await FindAsync(ReadSchedules(), id, token);
+        var item = await FindScheduleAsync(id, true, token);
         if (item.IsLocked != isLocked)
         {
             item.IsLocked = isLocked;
             item.UpdatedAt = VietnamTime.ToStorageTime(clock.GetUtcNow());
-            await db.SaveChangesAsync(token);
+            await unitOfWork.SaveChangesAsync(token);
         }
         return ToDto(item);
     }
 
     public async Task DeleteAsync(Guid id, CancellationToken token)
     {
-        var item = await db.StaffWorkSchedules.FindAsync([id], token) ?? throw MissingSchedule();
+        var item = await repository.FindForDeleteAsync(id, token) ?? throw MissingSchedule();
         if (item.Voided) return;
         EnsureUnlocked(item);
         item.Voided = true;
         item.UpdatedAt = VietnamTime.ToStorageTime(clock.GetUtcNow());
-        await db.SaveChangesAsync(token);
+        await unitOfWork.SaveChangesAsync(token);
     }
 
     public async Task<WorkScheduleDto> RecordAttendanceAsync(AttendanceRequest request, PersonnelAccess access,
@@ -173,12 +151,12 @@ public sealed class WorkScheduleService(HrmDbContext db, TimeProvider clock)
         if (action is not (null or "check-in" or "check-out"))
             throw new PersonnelValidationException("Action phải là check-in hoặc check-out.");
 
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        await using var transaction = await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, token);
         var staffId = await ResolveStaffIdAsync(request.StaffId, access, token);
         var staff = await FindStaffAsync(staffId, existingId: null, token);
         var now = VietnamTime.ToStorageTime(clock.GetUtcNow());
         var item = await ApplyAttendanceAsync(staff, request.ShiftWorkType, action, now, token);
-        await db.SaveChangesAsync(token);
+        await unitOfWork.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
         return ToDto(item);
     }
@@ -189,23 +167,18 @@ public sealed class WorkScheduleService(HrmDbContext db, TimeProvider clock)
             message.Username.Length > 100 || message.ShiftWorkType is < 1 or > 3)
             throw new InvalidAiEventException("Bản tin chấm công thiếu thông tin hoặc loại ca sai.");
 
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
+        await using var transaction = await unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, token);
         var login = AccountQueries.Normalize(message.Username);
-        var staff = await db.Staff.Include(item => item.Person).SingleOrDefaultAsync(item =>
-            item.Id == message.StaffId && !item.Voided && !item.Person.Voided &&
-            db.Users.Any(user => !user.Voided && user.PersonId == item.Id && user.NormalizedUsername == login) &&
-            db.FaceRegistrations.Any(face => face.PersonId == item.Id && face.AiEmbeddingId.HasValue &&
-                !face.Voided && face.Active), token)
+        var staff = await repository.FindStaffWithApprovedFaceAsync(message.StaffId, login, token)
             ?? throw new InvalidAiEventException("Tài khoản và nhân viên không khớp hoặc chưa có khuôn mặt đã duyệt.");
 
         var now = VietnamTime.ToStorageTime(clock.GetUtcNow());
         var key = string.IsNullOrWhiteSpace(messageId) ? null
             : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(messageId)));
-        var receipts = db.AiAttendanceReceipts.Where(item => item.StaffId == staff.Id);
         // Publisher cũ không có mã sự kiện. Cửa sổ này tồn tại trong DB nên vẫn có tác dụng sau khi restart.
         var duplicate = key is null
-            ? await receipts.AnyAsync(item => item.ReceivedAt >= now.AddSeconds(-60), token)
-            : await receipts.AnyAsync(item => item.EventKey == key, token);
+            ? await repository.HasRecentReceiptAsync(staff.Id, now.AddSeconds(-60), token)
+            : await repository.HasReceiptAsync(staff.Id, key, token);
         if (duplicate) return;
 
         try
@@ -216,8 +189,8 @@ public sealed class WorkScheduleService(HrmDbContext db, TimeProvider clock)
         {
             // Ca khóa, đã đủ hai mốc hoặc thời điểm sai vẫn là kết quả cuối cho bản tin này.
         }
-        db.AiAttendanceReceipts.Add(new AiAttendanceReceipt { StaffId = staff.Id, EventKey = key, ReceivedAt = now });
-        await db.SaveChangesAsync(token);
+        repository.AddAttendanceReceipt(new AiAttendanceReceipt { StaffId = staff.Id, EventKey = key, ReceivedAt = now });
+        await unitOfWork.SaveChangesAsync(token);
         await transaction.CommitAsync(token);
     }
 
@@ -226,8 +199,7 @@ public sealed class WorkScheduleService(HrmDbContext db, TimeProvider clock)
     {
         var staffId = staff.Id;
         var today = VietnamTime.Date(now);
-        var item = await ReadSchedules().SingleOrDefaultAsync(
-            item => item.StaffId == staffId && item.WorkingDate == today && !item.Voided, token);
+        var item = await repository.FindForDateAsync(staffId, today, token);
         var isNew = item is null;
         item ??= new StaffWorkSchedule
         {
@@ -264,7 +236,7 @@ public sealed class WorkScheduleService(HrmDbContext db, TimeProvider clock)
                 ? ShiftWorkStatus.WorkedFullHours : ShiftWorkStatus.InsufficientHours;
         }
         item.UpdatedAt = now;
-        if (isNew) db.StaffWorkSchedules.Add(item);
+        if (isNew) repository.Add(item);
         return item;
     }
 
@@ -273,67 +245,17 @@ public sealed class WorkScheduleService(HrmDbContext db, TimeProvider clock)
     {
         if (fromDate > toDate) throw new PersonnelValidationException("Ngày cuối phải từ ngày bắt đầu trở đi.");
         var staffId = await ResolveStaffIdAsync(requestedStaffId, access, token);
-        if (!await db.Staff.AnyAsync(item => item.Id == staffId, token))
+        if (!await repository.HasStaffAsync(staffId, token))
             throw new CatalogNotFoundException("Không tìm thấy nhân viên.");
-        var days = await CompletedSchedules(db, fromDate, toDate).Where(item => item.StaffId == staffId)
-            .SumAsync(item => item.ShiftWorkType == ShiftWorkType.FullDay ? 1m : 0.5m, token);
+        var days = await repository.CountWorkingDaysAsync(fromDate, toDate, staffId, token);
         return new WorkingDaysDto(staffId, fromDate, toDate, days);
     }
-
-    internal static IQueryable<StaffWorkSchedule> CompletedSchedules(HrmDbContext db, DateOnly fromDate, DateOnly toDate) =>
-        db.StaffWorkSchedules.Where(item => !item.Voided && item.ShiftWorkStatus == ShiftWorkStatus.WorkedFullHours &&
-            item.WorkingDate >= fromDate && item.WorkingDate <= toDate);
 
     internal Task<int> MarkAbsentAsync(DateOnly date, CancellationToken token)
     {
         var updatedAt = VietnamTime.ToStorageTime(clock.GetUtcNow());
         // Điều kiện và UPDATE nằm trong một câu SQL; nếu ca vừa chấm công hoặc khóa thì PostgreSQL bỏ qua.
-        return db.StaffWorkSchedules
-            .Where(item => item.WorkingDate == date && !item.Voided && !item.IsLocked &&
-                item.CheckIn == null && item.CheckOut == null &&
-                (item.ShiftWorkStatus == ShiftWorkStatus.Created || item.ShiftWorkStatus == ShiftWorkStatus.NotYetDue))
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(item => item.ShiftWorkStatus, ShiftWorkStatus.Absent)
-                .SetProperty(item => item.UpdatedBy, AuditedEntity.SystemActor)
-                .SetProperty(item => item.UpdatedAt, updatedAt), token);
-    }
-
-    private IQueryable<StaffWorkSchedule> SearchQuery(WorkScheduleSearchRequest request, PersonnelAccess access)
-    {
-        var query = ReadSchedules().AsNoTracking().Where(item => item.Voided == (request.Voided ?? false));
-        if (!access.CanManage)
-            query = query.Where(item => !item.Voided && !item.Staff.Voided && !item.Staff.Person.Voided && db.Users.Any(
-                user => user.Id == access.UserId && !user.Voided && user.PersonId == item.StaffId));
-        if (SearchQueries.Pattern(request.Keyword) is { } keyword)
-            query = query.Where(item => EF.Functions.ILike(item.Staff.StaffCode, keyword) ||
-                EF.Functions.ILike(item.Staff.Person.DisplayName, keyword));
-        if (request.Id is Guid id) query = query.Where(item => item.Id == id);
-        if (request.StaffId is Guid staffId) query = query.Where(item => item.StaffId == staffId);
-        if (request.CoordinatorId is Guid coordinatorId) query = query.Where(item => item.CoordinatorId == coordinatorId);
-        if (request.ShiftWorkType is int type) query = query.Where(item => item.ShiftWorkType == (ShiftWorkType)type);
-        if (request.ShiftWorkStatus is int status) query = query.Where(item => item.ShiftWorkStatus == (ShiftWorkStatus)status);
-        if (request.IsLocked is bool locked) query = query.Where(item => item.IsLocked == locked);
-        if (request.FromDate is { } start)
-        {
-            var from = VietnamTime.Date(start);
-            query = query.Where(item => item.WorkingDate >= from);
-        }
-        if (request.ToDate is { } end)
-        {
-            var to = VietnamTime.Date(end);
-            query = query.Where(item => item.WorkingDate <= to);
-        }
-        return (request.SortBy switch
-        {
-            "id" => SearchQueries.Sort(query, request, item => item.Id),
-            "workingDate" => SearchQueries.Sort(query, request, item => item.WorkingDate),
-            "checkIn" => SearchQueries.Sort(query, request, item => item.CheckIn),
-            "checkOut" => SearchQueries.Sort(query, request, item => item.CheckOut),
-            "shiftWorkType" => SearchQueries.Sort(query, request, item => item.ShiftWorkType),
-            "shiftWorkStatus" => SearchQueries.Sort(query, request, item => item.ShiftWorkStatus),
-            "updatedAt" or "modifiedAt" => SearchQueries.Sort(query, request, item => item.UpdatedAt),
-            _ => SearchQueries.Sort(query, request, item => item.CreatedAt)
-        }).ThenBy(item => item.Id);
+        return repository.MarkAbsentAsync(date, updatedAt, token);
     }
 
     private async Task<Guid> ResolveStaffIdAsync(Guid? requestedId, PersonnelAccess access, CancellationToken token)
@@ -346,22 +268,14 @@ public sealed class WorkScheduleService(HrmDbContext db, TimeProvider clock)
     }
 
     private Task<Guid?> OwnStaffIdAsync(Guid userId, CancellationToken token) =>
-        db.Users.Where(user => user.Id == userId && !user.Voided && user.Person != null && !user.Person.Voided &&
-                user.Person.Staff != null && !user.Person.Staff.Voided)
-            .Select(user => user.PersonId).SingleOrDefaultAsync(token);
+        repository.FindOwnStaffIdAsync(userId, token);
 
     private async Task<Staff> FindStaffAsync(Guid id, Guid? existingId, CancellationToken token) =>
-        await db.Staff.Include(item => item.Person).SingleOrDefaultAsync(item =>
-                item.Id == id && (item.Id == existingId || (!item.Voided && !item.Person.Voided)), token)
+        await staffRepository.FindAssignableAsync(id, existingId, token)
             ?? throw new CatalogNotFoundException("Không tìm thấy nhân viên.");
 
-    private IQueryable<StaffWorkSchedule> ReadSchedules() =>
-        db.StaffWorkSchedules.Include(item => item.Staff).ThenInclude(item => item.Person)
-            .Include(item => item.Coordinator).ThenInclude(item => item!.Person);
-
-    private static async Task<StaffWorkSchedule> FindAsync(IQueryable<StaffWorkSchedule> query, Guid id,
-        CancellationToken token) => await query.SingleOrDefaultAsync(item => item.Id == id && !item.Voided, token)
-            ?? throw MissingSchedule();
+    private async Task<StaffWorkSchedule> FindScheduleAsync(Guid id, bool track, CancellationToken token) =>
+        await repository.FindActiveAsync(id, track, token) ?? throw MissingSchedule();
 
     private static void ValidateCheckTimes(StaffWorkSchedule item)
     {

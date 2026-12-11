@@ -1,3 +1,4 @@
+using backend_dotnet.Contracts;
 using backend_dotnet.Entities;
 
 namespace backend_dotnet.Services;
@@ -13,6 +14,23 @@ internal static class PayrollRules
 
     public static bool IsSystemCode(string code) => code is BasicSalary or ActualDays or StandardDays;
     public static bool IsDayCount(string code) => code is ActualDays or StandardDays;
+
+    public static void Void(IPayrollRecord item)
+    {
+        item.Voided = true;
+        item.UpdatedAt = DateTimeOffset.UtcNow;
+    }
+
+    public static Guid RequiredId(Guid? id, IdReference? reference, string field)
+    {
+        if (id.HasValue && reference is not null && id != reference.Id)
+            throw new PersonnelValidationException($"ID {field} không khớp.");
+        var chosen = id ?? reference?.Id;
+        return chosen is Guid value && value != Guid.Empty ? value
+            : throw new PersonnelValidationException($"Cần chọn {field}.");
+    }
+
+    public static string? Optional(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     public static decimal RoundValue(decimal value)
     {

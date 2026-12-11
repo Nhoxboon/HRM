@@ -1,8 +1,8 @@
 using backend_dotnet.Entities;
+using backend_dotnet.Repositories;
 using backend_dotnet.Security;
 using backend_dotnet.Services;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.EntityFrameworkCore;
 
 namespace backend_dotnet.Data;
 
@@ -19,18 +19,19 @@ public static class DemoAccounts
     public static async Task<int> CreateAsync(IServiceProvider services, IConfiguration config, CancellationToken cancellationToken)
     {
         await using var scope = services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<HrmDbContext>();
+        var users = scope.ServiceProvider.GetRequiredService<UserRepository>();
+        var roles = scope.ServiceProvider.GetRequiredService<RoleRepository>();
+        var unitOfWork = scope.ServiceProvider.GetRequiredService<HrmUnitOfWork>();
         var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher<AppUser>>();
         var created = 0;
         foreach (var (username, roleName, personId) in Accounts)
         {
             var normalized = AccountQueries.Normalize(username);
-            if (await db.Users.AnyAsync(user => user.NormalizedUsername == normalized, cancellationToken)) continue;
+            if (await users.HasUsernameAsync(normalized, cancellationToken)) continue;
             var password = config[$"AuthSeed:Passwords:{username}"];
             if (string.IsNullOrWhiteSpace(password) || password.Length is < 12 or > 256)
                 throw new InvalidOperationException($"Cần cấu hình mật khẩu mẫu từ 12 đến 256 ký tự cho {username}.");
-            var role = await db.Roles.SingleAsync(item => item.Name == roleName && item.IsSystem && !item.Voided,
-                cancellationToken);
+            var role = await roles.GetActiveSystemRoleAsync(roleName, cancellationToken);
             var user = new AppUser
             {
                 Username = username, NormalizedUsername = normalized, PersonId = personId,
@@ -38,11 +39,11 @@ public static class DemoAccounts
             };
             user.PasswordHash = hasher.HashPassword(user, password);
             user.Roles.Add(new UserRole { UserId = user.Id, RoleId = role.Id, Role = role });
-            db.Users.Add(user);
+            users.Add(user);
             created++;
         }
 
-        await db.SaveChangesAsync(cancellationToken);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
         return created;
     }
 }
